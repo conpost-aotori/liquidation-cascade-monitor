@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,7 +38,7 @@ import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .bias import Inputs, WATCH_SCORE, evaluate
-from .sources.hyperliquid import INFO_URL, fetch_market
+from .sources.hyperliquid import INFO_URL, parse_market
 
 RANGE_PCT = 0.10        # inner zone: fine rows, cluster tags
 OUTER_PCT = 0.20        # outer zone: coarser rows, second verdict
@@ -74,10 +75,26 @@ def _fmt_price(x: float) -> str:
 
 
 # ----- order book ----------------------------------------------------------
+# In scripts/run.py this card is built right after the full address crawl,
+# which can leave the IP rate-limited (HTTP 429) for up to a minute. Wait it
+# out — the card would otherwise be skipped for that slot.
+RATE_LIMIT_WAITS = (5, 10, 15, 20, 30)   # seconds between attempts
+
+
+def _info(client: httpx.Client, payload: dict):
+    """POST to the Hyperliquid info endpoint, waiting out HTTP 429."""
+    for wait in (*RATE_LIMIT_WAITS, None):
+        r = client.post(INFO_URL, json=payload)
+        if r.status_code == 429 and wait is not None:
+            print(f"[absorb] rate-limited on {payload['type']}; retrying in {wait}s")
+            time.sleep(wait)
+            continue
+        r.raise_for_status()
+        return r.json()
+
+
 def _l2(client: httpx.Client, n_sig_figs: int) -> tuple[list, list]:
-    r = client.post(INFO_URL, json={"type": "l2Book", "coin": "BTC", "nSigFigs": n_sig_figs})
-    r.raise_for_status()
-    bids, asks = r.json()["levels"]
+    bids, asks = _info(client, {"type": "l2Book", "coin": "BTC", "nSigFigs": n_sig_figs})["levels"]
     to_pairs = lambda side: [(float(l["px"]), float(l["px"]) * float(l["sz"])) for l in side]  # noqa: E731
     return to_pairs(bids), to_pairs(asks)
 
@@ -126,7 +143,7 @@ class DepthCurves:
 
 def fetch_book() -> tuple[dict, DepthCurves]:
     with httpx.Client(timeout=30, headers={"Content-Type": "application/json"}) as c:
-        market = fetch_market(c)
+        market = parse_market(_info(c, {"type": "metaAndAssetCtxs"}))
         fine_b, fine_a = _l2(c, 3)
         coarse_b, coarse_a = _l2(c, 2)
     return market, DepthCurves(fine_b, fine_a, coarse_b, coarse_a)

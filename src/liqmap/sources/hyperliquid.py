@@ -77,7 +77,11 @@ def _post(client: httpx.Client, payload: dict, retries: int = 2):
 
 def fetch_market(client: httpx.Client) -> dict:
     """Return BTC market context: mark/oracle price, open interest, funding."""
-    meta = _post(client, {"type": "metaAndAssetCtxs"})
+    return parse_market(_post(client, {"type": "metaAndAssetCtxs"}))
+
+
+def parse_market(meta) -> dict:
+    """BTC market context out of a ``metaAndAssetCtxs`` response."""
     universe = meta[0]["universe"]
     ctxs = meta[1]
     idx = next(i for i, u in enumerate(universe) if u["name"] == "BTC")
